@@ -117,7 +117,7 @@ timer without checking `systemctl --user list-timers`.
 ```bash
 ls -ld /srv/dev /srv/dev/projects /srv/dev/secrets
 getent group dev
-sudo -u ubuntu git -C /srv/dev/projects/baobivanphat-v3 status -sb
+sudo -u openbot git -C /srv/dev/projects/baobivanphat-v3 status -sb
 sudo -u ubuntu bash -lc 'cd /srv/dev/projects/baobivanphat-v3 && pnpm -v && pnpm store path'
 stat -c '%A %U:%G %n' /srv/dev/worktrees/baobivanphat-v3
 systemctl show openbot -p MemoryHigh -p MemoryMax -p MemorySwapMax -p CPUQuota -p TasksMax -p UMask
