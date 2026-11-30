@@ -17,7 +17,7 @@ document, this file wins; fix the other document.
 
 | Tier | Path | Owner | Disposable |
 | --- | --- | --- | --- |
-| Vendor software | `/opt/openbot` | root | yes, reinstall |
+| Vendor software | `/opt/OpenBot` | root | yes, reinstall |
 | Service state | `/var/lib/openbot` (home), `/srv/openbot-hosted` | openbot | yes, after vault export |
 | Assets | `/srv/dev` | group `dev` | no |
 
@@ -27,7 +27,7 @@ The agent's home is cache, not storage. Nothing authoritative lives under
 ## Tree
 
 ```
-/opt/openbot/                        app + hosted launcher          root:root 755
+/opt/OpenBot/                        app + hosted launcher          root:root 755
 /var/lib/openbot/                    db, vault, provider-runtimes   openbot:openbot 700
 /srv/dev/                            root:dev 2775 setgid
   projects/baobivanphat-v3/          canonical checkout             ubuntu:dev 2770
@@ -106,6 +106,10 @@ timer without checking `systemctl --user list-timers`.
 - `pnpm store prune` monthly; `pnpm store path` must stay on `/srv/dev/cache`.
 - `journalctl --disk-usage` under 500M (`SystemMaxUse=500M`).
 - `df -h /` above 20% free; `free -m` shows build headroom.
+- `openbot-dev-sweep.timer` runs hourly: no vite or workerd older than 15 minutes
+  without a parent. A kill there means a turn ended without stopping its server.
+- `memory.peak` under 90% of `MemoryMax`, `memory.swap.current` near zero. Reset the
+  peak after a known-good day: `echo 0 > /sys/fs/cgroup/system.slice/openbot.service/memory.peak`.
 - `docker` is intentionally absent.
 
 ## Verify
@@ -115,6 +119,9 @@ ls -ld /srv/dev /srv/dev/projects /srv/dev/secrets
 getent group dev
 sudo -u ubuntu git -C /srv/dev/projects/baobivanphat-v3 status -sb
 sudo -u ubuntu bash -lc 'cd /srv/dev/projects/baobivanphat-v3 && pnpm -v && pnpm store path'
+stat -c '%A %U:%G %n' /srv/dev/worktrees/baobivanphat-v3
+systemctl show openbot -p MemoryHigh -p MemoryMax -p MemorySwapMax -p CPUQuota -p TasksMax -p UMask
+systemctl list-timers openbot-dev-sweep.timer --no-pager
 echo "$PLAYWRIGHT_BROWSERS_PATH"
 systemctl is-active openbot 2>/dev/null || echo "openbot not installed"
 ```
@@ -123,19 +130,21 @@ systemctl is-active openbot 2>/dev/null || echo "openbot not installed"
 
 | Item | Value |
 | --- | --- |
-| OpenBot | 0.81.1, self-hosted (`/opt/openbot/hosted/mode` = `self`) |
+| OpenBot | 0.81.1, self-hosted (`/opt/OpenBot/hosted/mode` = `self`) |
 | Account | the owner's OpenBot account |
 | Server name | `VPS-Cloud`, online |
-| Units | `openbot.service` + `openbot-update*.timer/path` |
+| Units | `openbot.service` + `openbot-update*.timer/path` + `openbot-dev-sweep.timer` |
 | GitHub | agent runs `gh` as `HoangHuy-cgv`; token copied to `~/.config/gh/hosts.yml` (0600) plus the credential helper, so `git push` from the agent works |
 | Managed runtimes | `opencode` 2.4.2 and `bun` 1.4.5 under `~/.config/OpenBot/provider-runtimes` |
 
 `/opt/engines` was deleted on 2026-11-29 (opencode 2.4.2, bun 1.4.5, pi 1.7.0,
 agy 1.5.20). Pi and Gemini are downloaded from the app when they are first connected.
 
-Memory: `MemoryMax=90%`, so the server starts 8 turns at a time on this 8 GiB box.
-That is too many for a 2 vCPU build host; set `MemoryMax=5G` in a drop-in to get the
-2-turn tier before running agent builds.
+Limits live in `/etc/systemd/system/openbot.service.d/50-host-limits.conf`, not in
+the unit: `openbot-update.service` rewrites the unit from the release and a drop-in
+survives that. The unit's own `MemoryMax=90%` put this 2 vCPU box at the 8-turn tier;
+that cap was reached once, on 2026-11-30, by four leaked dev servers rather than by
+turns. See Limits and concurrency below.
 
 Steps that only the app can do: add `/srv/dev/projects` as a library folder,
 connect the OpenCode provider, and import the vault.
@@ -154,14 +163,45 @@ prove better. Agents run a targeted check (`vitest run <file>`, `tsc` on the tou
 project) and let CI run the gate. Use the local browser suite only to reproduce a CI
 failure that needs a running app.
 
-## Concurrency
+## Limits and concurrency
 
-Measured 2026-11-29: OpenBot idles at about 1.1 GB RSS (Electron + Xvfb + cua-driver),
-6.3 GB available, 2 GB swap. The binding limit is the 2 vCPU, not RAM.
+The unit file is vendor-owned, so host limits go in a drop-in:
 
-- Set Server settings > Agent defaults > Threads at the same time to 4.
-- Keep `MemoryMax=90%`. It is the guard that stops an OOM, not a budget to spend.
-  Lowering it to 5 GB would cap the app below four turns plus a test spike.
+| Setting | Value | Why |
+| --- | --- | --- |
+| `MemoryHigh` | `4G` | reclaim starts 1.8 GiB above the measured 2.2 GiB peak |
+| `MemoryMax` | `5G` | hard wall, leaves 2.6 GiB of 7.6 GiB for page cache and sshd |
+| `MemorySwapMax` | `1G` | swap is 2 GiB and sat at 99.6% on 2026-11-30 |
+| `CPUQuota` | `150%` | 2 vCPU minus half a core for sshd, journald and the kernel |
+| `TasksMax` | `4096` | the unit default is the kernel pid ceiling, not a budget |
+| `UMask` | `0027` | openbot writes 0600 by default and the dev group must still read |
+
+Measured 2026-11-30 over 677 samples: the app peaks at 2.2 GiB RSS with two active
+turns and 41% of the host CPU. Two turns run in parallel because a turn waits on the
+model; a build does not. Two builds at once saturate both cores and stall the main
+loop (10.7 s measured), so a heavy command takes a lock:
+
+    flock /run/lock/dev-build.lock pnpm check
+
+Server settings > Agents > Threads at the same time is pinned to 2, not Automatic.
+The app derives the automatic value from cgroup memory (5 GiB or less gives 2, 10 GiB
+or less gives 8, above that 16), so raising `MemoryMax` later would silently multiply
+concurrency on a 2 vCPU box. The file is watched live:
+`~/.config/OpenBot/openbot-host-turn-limits-v1.json`.
+
+Never run the browser suite here except to reproduce a CI failure. `pnpm check` does
+not include it; `pnpm test:e2e` does, and each run used to leave a vite + workerd pair
+holding a port, 260 MiB RSS and its swap inside this cgroup. `scripts/run-e2e.mjs` now
+kills the process group, and `openbot-dev-sweep.timer` kills a dev server that a
+finished turn left with no parent.
+
+## Worktrees
+
+`/srv/dev/worktrees/baobivanphat-v3/` is 2775 setgid and owned by openbot, so both
+users traverse it; 2700 breaks `ubuntu` and a checkout that only the agent can read is
+a checkout nobody can audit. One worktree per open pull request, removed in the turn
+that merges it. A worktree that outlives its PR keeps a full node_modules and a dev
+server alive; two at once is the ceiling on 2 vCPU.
 
 ## Providers: OpenCode and Antigravity only
 
