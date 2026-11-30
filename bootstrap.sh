@@ -43,6 +43,7 @@ fi
 if id openbot >/dev/null 2>&1 && [ -d "$REPO" ]; then
   $SUDO chown -R openbot:"$GROUP" "$REPO"
   say "repo owner" "openbot:$GROUP"
+  $SUDO -u openbot git -C "$REPO" config core.sharedRepository group
 fi
 
 [ -f /etc/profile.d/dev-env.sh ] || printf 'export PLAYWRIGHT_BROWSERS_PATH=/srv/dev/cache/ms-playwright\n' | $SUDO tee /etc/profile.d/dev-env.sh >/dev/null
