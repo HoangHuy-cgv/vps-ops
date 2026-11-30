@@ -8,5 +8,6 @@ Host runbook, bootstrap and backup for one OpenBot server.
 - [`bootstrap.sh`](bootstrap.sh) rebuilds the tree and the toolchain on a fresh host.
 - [`backup/backup-state.sh`](backup/backup-state.sh) archives the local Cloudflare state
   and this repo daily, and reports whether the state holds data or only scaffolding.
+- [`reference/`](reference/) holds the setup notes: the Lauren Tan mindset applied to OpenBot, and the three-bot roster.
 
 No secrets belong here. Keys live in the OpenBot vault and in `/srv/dev/secrets`.
