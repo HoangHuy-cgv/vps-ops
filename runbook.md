@@ -171,7 +171,7 @@ The unit file is vendor-owned, so host limits go in a drop-in:
 | --- | --- | --- |
 | `MemoryHigh` | `4G` | reclaim starts 1.8 GiB above the measured 2.2 GiB peak |
 | `MemoryMax` | `5G` | hard wall, leaves 2.6 GiB of 7.6 GiB for page cache and sshd |
-| `MemorySwapMax` | `1G` | swap is 2 GiB and sat at 99.6% on 2026-11-30 |
+| `MemorySwapMax` | unset | vendor guard: use all swap, pick the OOM victim by `oom_score_adj` |
 | `CPUQuota` | `150%` | 2 vCPU minus half a core for sshd, journald and the kernel |
 | `TasksMax` | `4096` | the unit default is the kernel pid ceiling, not a budget |
 | `UMask` | `0027` | openbot writes 0600 by default and the dev group must still read |
