@@ -126,25 +126,26 @@ echo "$PLAYWRIGHT_BROWSERS_PATH"
 systemctl is-active openbot 2>/dev/null || echo "openbot not installed"
 ```
 
-## Installed 2026-11-29
+## Current install (updated 2026-12-01)
 
 | Item | Value |
 | --- | --- |
-| OpenBot | 0.81.1, self-hosted (`/opt/OpenBot/hosted/mode` = `self`) |
+| OpenBot | 0.81.3, self-hosted (`/opt/OpenBot/hosted/mode` = `self`) |
 | Account | the owner's OpenBot account |
 | Server name | `VPS-Cloud`, online |
 | Units | `openbot.service` + `openbot-update*.timer/path` + `openbot-dev-sweep.timer` |
 | GitHub | agent runs `gh` as `HoangHuy-cgv`; token copied to `~/.config/gh/hosts.yml` (0600) plus the credential helper, so `git push` from the agent works |
-| Managed runtimes | `opencode` 2.4.2 and `bun` 1.4.5 under `~/.config/OpenBot/provider-runtimes` |
+| Managed runtimes | `opencode` 2.4.3 and `bun` 1.4.5 under `~/.config/OpenBot/provider-runtimes` |
 
-`/opt/engines` was deleted on 2026-11-29 (opencode 2.4.2, bun 1.4.5, pi 1.7.0,
-agy 1.5.20). Pi and Gemini are downloaded from the app when they are first connected.
+`/opt/engines` was deleted on 2026-11-29; runtimes now live under
+`~/.config/OpenBot/provider-runtimes`. Pi and Gemini are downloaded from the app
+when they are first connected.
 
 Limits live in `/etc/systemd/system/openbot.service.d/50-host-limits.conf`, not in
 the unit: `openbot-update.service` rewrites the unit from the release and a drop-in
-survives that. The unit's own `MemoryMax=90%` put this 2 vCPU box at the 8-turn tier;
-that cap was reached once, on 2026-11-30, by four leaked dev servers rather than by
-turns. See Limits and concurrency below.
+survives that. The old `MemoryMax=90%` cap put this 2 vCPU box at the 8-turn tier; the drop-in
+below replaced it with 5 GB and 2 turns. The old cap was reached once, on 2026-11-30,
+by four leaked dev servers rather than by turns. See Limits and concurrency below.
 
 Steps that only the app can do: add `/srv/dev/projects` as a library folder,
 connect the OpenCode provider, and import the vault.
@@ -153,14 +154,13 @@ connect the OpenCode provider, and import the vault.
 
 | Layer | Where | What it owns |
 | --- | --- | --- |
-| Brain | this VPS | agent turns, edits, targeted checks, evidence, routines |
+| Brain | this VPS | agent turns, edits, `pnpm check`, evidence, routines |
 | CI | GitHub Actions | `pnpm check`, the browser suite, the gate before merge |
 | CD | Cloudflare | deploy on merge |
 
-The VPS has 2 vCPU. A full `pnpm check` (build + browser suite) on it costs minutes
-of both cores and blocks every other turn, and it proves nothing that CI does not
-prove better. Agents run a targeted check (`vitest run <file>`, `tsc` on the touched
-project) and let CI run the gate. Use the local browser suite only to reproduce a CI
+The VPS has 2 vCPU. A full browser suite on it costs minutes of both cores and blocks every other turn,
+and it proves nothing that CI does not prove better. Agents run `pnpm check` once on the final diff; CI runs the browser suite and the
+gate. Use the local browser suite only for one affected spec to reproduce a CI
 failure that needs a running app.
 
 ## Limits and concurrency
@@ -199,9 +199,10 @@ finished turn left with no parent.
 
 `/srv/dev/worktrees/baobivanphat-v3/` is 2775 setgid and owned by openbot, so both
 users traverse it; 2700 breaks `ubuntu` and a checkout that only the agent can read is
-a checkout nobody can audit. One worktree per open pull request, removed in the turn
-that merges it. A worktree that outlives its PR keeps a full node_modules and a dev
-server alive; two at once is the ceiling on 2 vCPU.
+a checkout nobody can audit. One worktree per active task or PR, removed in the turn that merges it. Keep at
+most 3 open PRs; builds are serialized with `flock`, because two full builds at once
+saturate both cores. A worktree that outlives its PR still keeps a full node_modules
+and a dev server alive.
 
 ## Providers: OpenCode and Antigravity only
 
@@ -210,6 +211,6 @@ the OpenCode provider, so the picker showed two entries for one model, and the a
 already ran `opencode-go/deepseek-v4.1-flash`. Two engines that serve the same model
 is a choice nobody should have to make per chat.
 
-Kept: `opencode` 2.4.2 (primary, OpenCode Go key) and `antigravity` 1.5.20 (Gemini).
+Kept: `opencode` 2.4.3 (primary, OpenCode Go key) and `antigravity` 1.5.20 (Gemini).
 The removed setup steps are in git history of this file (`git log -S "opencode-go"`),
 in case Pi comes back.
