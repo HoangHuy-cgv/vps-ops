@@ -89,12 +89,21 @@ names an rclone remote. It cannot read `/var/lib/openbot` (0700
 
 `ops/backup/backup-openbot.sh` covers the OpenBot app data and must run as user
 `openbot` (no root needed). It snapshots `/var/lib/openbot/.config/OpenBot/openbot.db`
-with the python3 sqlite3 backup API (WAL-safe, never a raw `cp`), then tars the DB
-snapshot + `openbot-vault-v1.json` + `OpenBot/Agents` + `OpenBot/Shared` into
-`/srv/dev/backups/<UTC stamp>/openbot-data.tgz` with SHA256SUMS. Stamp dirs and
-files are owner-only (700/600) because the vault secret is inside. Retention: 7 days.
-First good run: 2026-12-02 (`20261202T035629Z`, 30M, `integrity_check` ok,
-110 tables, `projection_agents` = 5 rows, Agents = 6.6M/5 dirs, Shared = 3.3M).
+with the python3 sqlite3 backup API (WAL-safe, never a raw `cp`), tars
+`.cloudflare/state` separately (validated: must contain the D1 metadata object,
+same check as `backup-state.sh`), then packs the DB snapshot +
+`openbot-vault-v1.json` + `OpenBot/Agents` + `OpenBot/Shared` into
+`/srv/dev/backups/<UTC stamp>/openbot-data.tgz` with SHA256SUMS over both tars.
+Stamp dirs and files are owner-only (700/600) because the vault secret is inside.
+Retention: 7 days. It uses the stable rclone at `~/.local/bin/rclone` (1.76.0),
+never the distro 1.60.1-DEV: the old build gets R2 `501 NotImplemented` on the
+S3 upload path (6/6 probe uploads failed, 0/6 with stable; old objects sometimes
+land despite the error, so retries masked it). Copy runs with `--retries 5
+--low-level-retries 10`, followed by `rclone check` (must report 0 differences).
+First verified run: 2026-12-02 (`20261202T054549Z`, 28M, `integrity_check` ok,
+110 tables, `projection_agents` = 5 rows, Agents = 8.6M/5 dirs = live count,
+Shared = 3.3M, vault parses as JSON). Drill evidence:
+`/srv/dev/artifacts/backup-restore-drill/`.
 
 Restore: `tar -xzf /srv/dev/backups/<stamp>/openbot-data.tgz -C /tmp/restore`,
 then `PRAGMA integrity_check` on the extracted `openbot.db` must return `ok`
@@ -121,7 +130,7 @@ Production data is protected by Cloudflare (D1 Time Travel and exports), not by 
 | --- | --- |
 | Repo | GitHub `HoangHuy-cgv/baobivanphat-v3`; `main` pushed, worktrees ephemeral |
 | `.cloudflare/state` (gitignored miniflare state) | `/srv/dev/backups/<UTC stamp>/`, daily 02:30 UTC, 7 kept; off-host when `BACKUP_RCLONE_REMOTE` is set |
-| OpenBot app data (`openbot.db` snapshot, vault, Agents, Shared) | `/srv/dev/backups/<UTC stamp>/openbot-data.tgz`, via `backup-openbot.sh` as user `openbot`, cron 09:45, 7 kept locally and in R2 `baobivanphat-backups/openbot/`, owner-only perms |
+| OpenBot app data (`openbot.db` snapshot, vault, Agents, Shared, plus separate `cloudflare-state.tgz` with D1 metadata) | `/srv/dev/backups/<UTC stamp>/`, via `backup-openbot.sh` as user `openbot`, cron 09:45, 7 kept locally and in R2 `baobivanphat-backups/openbot/` (stable rclone `~/.local/bin`, `rclone check` 0 diffs), owner-only perms |
 | Vault | age-encrypted, off-host |
 | Ops (this dir) | GitHub `HoangHuy-cgv/vps-ops` (public, sanitized: no host address, no account email) |
 
