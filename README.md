@@ -8,6 +8,6 @@ Host runbook, bootstrap and backup for one OpenBot server.
 - [`bootstrap.sh`](bootstrap.sh) rebuilds the tree and the toolchain on a fresh host.
 - [`backup/backup-state.sh`](backup/backup-state.sh) archives the local Cloudflare state
   and this repo daily, and reports whether the state holds data or only scaffolding.
-- Roles and handoff are canonical on the PC in docs/ops/openbot-roles-and-handoff.md; this repo holds the host runbook, bootstrap, and backup. The VPS holds deployed prompts only.
+- This repo holds the host runbook, bootstrap, and backup. Deployed agent prompts live in OpenBot on the VPS.
 
 No secrets belong here. Keys live in the OpenBot vault and in `/srv/dev/secrets`.
