@@ -33,8 +33,10 @@ git bundle list-heads "$OUT/ops.bundle" >/dev/null
 ( cd "$OUT" && sha256sum cloudflare-state.tgz ops.bundle > SHA256SUMS )
 echo "wrote $OUT ($(du -sh "$OUT" | cut -f1))"
 
-# 3. Retention.
-find "$DEST" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+# 3. Retention. Only this user's stamp dirs: openbot's backup-openbot.sh dirs
+#    are 700 openbot:dev, so rm as ubuntu fails and `set -e` would skip step 4.
+#    backup-openbot.sh prunes its own dirs on the same retention.
+find "$DEST" -mindepth 1 -maxdepth 1 -type d -name '20*' -user "$(id -un)" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
 # 4. Off-host copy, only when a remote is configured.
 if [ -n "${BACKUP_RCLONE_REMOTE:-}" ]; then
