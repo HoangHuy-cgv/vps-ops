@@ -81,9 +81,28 @@ in `/srv/dev/secrets` and off-host. Secrets never enter the repo, a worktree, an
 
 ## Backup
 
-`backup-state.timer` runs `ops/backup/backup-state.sh` once a day. It archives
-`.cloudflare/state`, bundles the ops git history, writes SHA256SUMS, keeps 7 days,
-and copies off-host only when `BACKUP_RCLONE_REMOTE` names an rclone remote.
+`backup-state.timer` runs `ops/backup/backup-state.sh` once a day as user
+`ubuntu`. It archives `.cloudflare/state`, bundles the ops git history, writes
+SHA256SUMS, keeps 7 days, and copies off-host only when `BACKUP_RCLONE_REMOTE`
+names an rclone remote. It cannot read `/var/lib/openbot` (0700
+`openbot:openbot`), so OpenBot app data is not covered by it.
+
+`ops/backup/backup-openbot.sh` covers the OpenBot app data and must run as user
+`openbot` (no root needed). It snapshots `/var/lib/openbot/.config/OpenBot/openbot.db`
+with the python3 sqlite3 backup API (WAL-safe, never a raw `cp`), then tars the DB
+snapshot + `openbot-vault-v1.json` + `OpenBot/Agents` + `OpenBot/Shared` into
+`/srv/dev/backups/<UTC stamp>/openbot-data.tgz` with SHA256SUMS. Stamp dirs and
+files are owner-only (700/600) because the vault secret is inside. Retention: 7 days.
+First good run: 2026-12-02 (`20261202T035629Z`, 30M, `integrity_check` ok,
+110 tables, `projection_agents` = 5 rows, Agents = 6.6M/5 dirs, Shared = 3.3M).
+
+Restore: `tar -xzf /srv/dev/backups/<stamp>/openbot-data.tgz -C /tmp/restore`,
+then `PRAGMA integrity_check` on the extracted `openbot.db` must return `ok`
+before copying anything back. Restore as user `openbot`; never merge a live
+`openbot.db-wal` over a snapshot.
+
+Off-host is OFF for both scripts: no rclone remote is configured
+(`rclone listremotes` empty, no `rclone.conf`). On-host only until a remote exists.
 
 The script prints the D1 payload size every run. On 2026-11-29 it was 45 KB, which
 means the local state holds scaffolding, not imported data: nothing valuable to
@@ -94,6 +113,7 @@ Production data is protected by Cloudflare (D1 Time Travel and exports), not by 
 | --- | --- |
 | Repo | GitHub `HoangHuy-cgv/baobivanphat-v3`; `main` pushed, worktrees ephemeral |
 | `.cloudflare/state` (gitignored miniflare state) | `/srv/dev/backups/<UTC stamp>/`, daily 02:30 UTC, 7 kept; off-host when `BACKUP_RCLONE_REMOTE` is set |
+| OpenBot app data (`openbot.db` snapshot, vault, Agents, Shared) | `/srv/dev/backups/<UTC stamp>/openbot-data.tgz`, via `backup-openbot.sh` as user `openbot`, 7 kept, owner-only perms; off-host OFF (no rclone remote) |
 | Vault | age-encrypted, off-host |
 | Ops (this dir) | GitHub `HoangHuy-cgv/vps-ops` (public, sanitized: no host address, no account email) |
 
