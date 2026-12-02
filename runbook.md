@@ -101,8 +101,16 @@ then `PRAGMA integrity_check` on the extracted `openbot.db` must return `ok`
 before copying anything back. Restore as user `openbot`; never merge a live
 `openbot.db-wal` over a snapshot.
 
-Off-host is OFF for both scripts: no rclone remote is configured
-(`rclone listremotes` empty, no `rclone.conf`). On-host only until a remote exists.
+Off-host: `backup-openbot.sh` copies each stamp to the private R2 bucket
+`baobivanphat-backups/openbot/<stamp>/` through the rclone remote `r2`
+(config at `/var/lib/openbot/.config/rclone/rclone.conf`, 0600, S3 keys scoped
+to that bucket). It keeps 7 days there too (`rclone delete --min-age 7d`).
+The log file stays local because tee still holds it open. The schedule is a
+crontab entry of user `openbot` (`45 9 * * *`), not a systemd timer: adding a
+unit needs root and the script itself only needs `openbot`.
+
+`backup-state.sh` still copies off-host only when `BACKUP_RCLONE_REMOTE` is set;
+that service runs as `ubuntu`, which has no rclone remote.
 
 The script prints the D1 payload size every run. On 2026-11-29 it was 45 KB, which
 means the local state holds scaffolding, not imported data: nothing valuable to
@@ -113,7 +121,7 @@ Production data is protected by Cloudflare (D1 Time Travel and exports), not by 
 | --- | --- |
 | Repo | GitHub `HoangHuy-cgv/baobivanphat-v3`; `main` pushed, worktrees ephemeral |
 | `.cloudflare/state` (gitignored miniflare state) | `/srv/dev/backups/<UTC stamp>/`, daily 02:30 UTC, 7 kept; off-host when `BACKUP_RCLONE_REMOTE` is set |
-| OpenBot app data (`openbot.db` snapshot, vault, Agents, Shared) | `/srv/dev/backups/<UTC stamp>/openbot-data.tgz`, via `backup-openbot.sh` as user `openbot`, 7 kept, owner-only perms; off-host OFF (no rclone remote) |
+| OpenBot app data (`openbot.db` snapshot, vault, Agents, Shared) | `/srv/dev/backups/<UTC stamp>/openbot-data.tgz`, via `backup-openbot.sh` as user `openbot`, cron 09:45, 7 kept locally and in R2 `baobivanphat-backups/openbot/`, owner-only perms |
 | Vault | age-encrypted, off-host |
 | Ops (this dir) | GitHub `HoangHuy-cgv/vps-ops` (public, sanitized: no host address, no account email) |
 

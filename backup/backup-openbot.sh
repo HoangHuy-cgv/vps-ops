@@ -63,5 +63,17 @@ sha256sum "$OUT/openbot-data.tgz"
 # Retention: keep last KEEP_DAYS of timestamp dirs (shared DEST with backup-state.sh).
 find "$DEST" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
-echo "off-host copy skipped: no rclone remote configured"
+# 5. Off-host copy to Cloudflare R2. The bucket is private and R2 encrypts at
+#    rest; the vault secret inside means the remote stays owner-only.
+R2_TARGET=${BACKUP_R2_TARGET:-r2:baobivanphat-backups/openbot}
+if command -v rclone >/dev/null 2>&1 && rclone listremotes 2>/dev/null | grep -qx 'r2:'; then
+  # The log is still open under tee here, so leave it off the remote.
+  rclone copy "$OUT" "$R2_TARGET/$STAMP" --checksum --exclude '*.log'
+  echo "copied to $R2_TARGET/$STAMP"
+  rclone delete "$R2_TARGET" --min-age "${KEEP_DAYS}d" 2>/dev/null || true
+  rclone rmdirs "$R2_TARGET" --leave-root 2>/dev/null || true
+else
+  echo "off-host copy skipped: no rclone remote named r2"
+fi
+
 echo "backup-openbot done"
