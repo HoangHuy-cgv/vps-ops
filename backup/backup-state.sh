@@ -2,6 +2,7 @@
 # Back up what this host cannot rebuild: the local Cloudflare state and the ops repo.
 # The app repo is on GitHub; these two are not.
 set -euo pipefail
+umask 077
 
 REPO=/srv/dev/projects/baobivanphat-v3
 DEST=/srv/dev/backups

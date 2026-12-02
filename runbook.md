@@ -35,7 +35,8 @@ The agent's home is cache, not storage. Nothing authoritative lives under
   artifacts/<date>-<slug>/           evidence that outlives a task  ubuntu:dev 2775
   ops/                               this runbook, bootstrap, units ubuntu:dev 2775
   cache/pnpm-store, ms-playwright    reinstall survives             ubuntu:dev / root:dev
-  backups/<UTC stamp>/               daily state + ops bundle       ubuntu:dev 2775
+  backups/<UTC stamp>/               daily state + ops bundle       ubuntu:dev 700
+  backups/<UTC stamp>/               OpenBot data (root backup)     root:root  700
   secrets/                           age-encrypted vault export     root:root 2700
 ```
 
@@ -48,6 +49,10 @@ The agent's home is cache, not storage. Nothing authoritative lives under
   work and commit there. Never commit on the main checkout.
 - Evidence: `/srv/dev/artifacts/<date>-<slug>/`, never inside the repo.
 - Nothing new goes in `~/OpenBot/Shared`; it is agent state and dies on reinstall.
+- A new job goes into a new thread of the agent that owns it. Never continue an existing
+  thread with a different job: one thread carries one task, so its history, approvals and
+  evidence stay readable and a stale instruction cannot leak into unrelated work.
+  (Owner rule, 2026-12-02.)
 
 ## Toolchain
 
@@ -79,23 +84,38 @@ Vault lives in the app state and dies with a reinstall. Keep an age-encrypted co
 in `/srv/dev/secrets` and off-host. Secrets never enter the repo, a worktree, an
 `AGENTS.md`, or chat.
 
+All five agents share uid `openbot`, so a 0600 file in `/var/lib/openbot` is readable by every
+agent. Only the edge credentials are kept outside that reach: the R2 key in
+`/root/.config/rclone/rclone.conf`. The GitHub token stays in `~/.config/gh/hosts.yml` and every
+agent can read it. Per-agent secret separation is not something OpenBot supports: everything runs
+as UID 1000, and the documented split is a second container, which cannot share `/srv/dev`
+(docs/docker.md, "Put agents that must not share keys in different containers").
+
 ## Backup
 
 `backup-state.timer` runs `ops/backup/backup-state.sh` once a day as user
 `ubuntu`. It archives `.cloudflare/state`, bundles the ops git history, writes
 SHA256SUMS, keeps 7 days, and copies off-host only when `BACKUP_RCLONE_REMOTE`
-names an rclone remote. It cannot read `/var/lib/openbot` (0700
+names an rclone remote. Stamps are 0700 `ubuntu:dev` (`umask 077`). It cannot read `/var/lib/openbot` (0700
 `openbot:openbot`), so OpenBot app data is not covered by it.
 
-`ops/backup/backup-openbot.sh` covers the OpenBot app data and must run as user
-`openbot` (no root needed). It snapshots `/var/lib/openbot/.config/OpenBot/openbot.db`
+`ops/backup/backup-openbot.sh` covers the OpenBot app data and runs as **root** from
+`openbot-backup.timer` (`User=root`, daily 09:45 UTC). Root is required: all five agents run as
+uid `openbot`, so a 0600 file in that home is not a boundary, and the R2 credentials must not be
+readable by an agent. The unit runs `/usr/local/sbin/openbot-backup` (root:root 0755), installed
+from the repo copy with
+`sudo install -o root -g root -m 0755 /srv/dev/ops/backup/backup-openbot.sh /usr/local/sbin/openbot-backup`.
+That gate is required because `/srv/dev/ops/backup` is group-writable by `dev` and every agent is
+in `dev`: a root unit must never execute a file that an agent can replace. It snapshots `/var/lib/openbot/.config/OpenBot/openbot.db`
 with the python3 sqlite3 backup API (WAL-safe, never a raw `cp`), tars
 `.cloudflare/state` separately (validated: must contain the D1 metadata object,
 same check as `backup-state.sh`), then packs the DB snapshot +
 `openbot-vault-v1.json` + `OpenBot/Agents` + `OpenBot/Shared` into
 `/srv/dev/backups/<UTC stamp>/openbot-data.tgz` with SHA256SUMS over both tars.
-Stamp dirs and files are owner-only (700/600) because the vault secret is inside.
-Retention: 7 days. It uses the stable rclone at `~/.local/bin/rclone` (1.76.0),
+Stamp dirs and files are owner-only (700/600 `root:root`) because the vault secret is inside;
+restore and drill therefore run as root, not as `openbot`.
+Retention: 7 days, own stamps only (`find -user 0`). It uses the root-owned rclone at
+`/usr/local/bin/rclone` (1.76.0),
 never the distro 1.60.1-DEV: the old build gets R2 `501 NotImplemented` on the
 S3 upload path (6/6 probe uploads failed, 0/6 with stable; old objects sometimes
 land despite the error, so retries masked it). Copy runs with `--retries 5
@@ -103,20 +123,21 @@ land despite the error, so retries masked it). Copy runs with `--retries 5
 First verified run: 2026-12-02 (`20261202T054549Z`, 28M, `integrity_check` ok,
 110 tables, `projection_agents` = 5 rows, Agents = 8.6M/5 dirs = live count,
 Shared = 3.3M, vault parses as JSON). Drill evidence:
-`/srv/dev/artifacts/backup-restore-drill/`.
+`/srv/dev/artifacts/backup-restore-drill/`. Root-run proof: `20261202T061519Z`, restored by
+root in `restore-drill-root.txt` (`integrity_check` ok, 110 tables, 5 agents).
 
 Restore: `tar -xzf /srv/dev/backups/<stamp>/openbot-data.tgz -C /tmp/restore`,
 then `PRAGMA integrity_check` on the extracted `openbot.db` must return `ok`
-before copying anything back. Restore as user `openbot`; never merge a live
+before copying anything back. Restore as root (stamps are 0700 `root:root`); never merge a live
 `openbot.db-wal` over a snapshot.
 
 Off-host: `backup-openbot.sh` copies each stamp to the private R2 bucket
 `baobivanphat-backups/openbot/<stamp>/` through the rclone remote `r2`
-(config at `/var/lib/openbot/.config/rclone/rclone.conf`, 0600, S3 keys scoped
-to that bucket). It keeps 7 days there too (`rclone delete --min-age 7d`).
-The log file stays local because tee still holds it open. The schedule is a
-crontab entry of user `openbot` (`45 9 * * *`), not a systemd timer: adding a
-unit needs root and the script itself only needs `openbot`.
+(config at `/root/.config/rclone/rclone.conf`, 0600 `root:root`, S3 keys scoped to that bucket;
+the openbot copy was removed on 2026-12-02). It keeps 7 days there too (`rclone delete --min-age 7d`).
+The log stays in each stamp and the run goes to the journal. The schedule is
+`openbot-backup.timer` (`OnCalendar=*-*-* 09:45:00 UTC`, `Persistent=true`); the crontab entry of
+user `openbot` was removed on 2026-12-02.
 
 `backup-state.sh` still copies off-host only when `BACKUP_RCLONE_REMOTE` is set;
 that service runs as `ubuntu`, which has no rclone remote.
@@ -130,7 +151,7 @@ Production data is protected by Cloudflare (D1 Time Travel and exports), not by 
 | --- | --- |
 | Repo | GitHub `HoangHuy-cgv/baobivanphat-v3`; `main` pushed, worktrees ephemeral |
 | `.cloudflare/state` (gitignored miniflare state) | `/srv/dev/backups/<UTC stamp>/`, daily 02:30 UTC, 7 kept; off-host when `BACKUP_RCLONE_REMOTE` is set |
-| OpenBot app data (`openbot.db` snapshot, vault, Agents, Shared, plus separate `cloudflare-state.tgz` with D1 metadata) | `/srv/dev/backups/<UTC stamp>/`, via `backup-openbot.sh` as user `openbot`, cron 09:45, 7 kept locally and in R2 `baobivanphat-backups/openbot/` (stable rclone `~/.local/bin`, `rclone check` 0 diffs), owner-only perms |
+| OpenBot app data (`openbot.db` snapshot, vault, Agents, Shared, plus separate `cloudflare-state.tgz` with D1 metadata) | `/srv/dev/backups/<UTC stamp>/`, via `backup-openbot.sh` as **root** (`openbot-backup.timer`, 09:45 UTC), 7 kept locally and in R2 `baobivanphat-backups/openbot/` (root-owned rclone `/usr/local/bin/rclone`, `rclone check` 0 diffs), stamps 0700 `root:root` |
 | Vault | age-encrypted, off-host |
 | Ops (this dir) | GitHub `HoangHuy-cgv/vps-ops` (public, sanitized: no host address, no account email) |
 

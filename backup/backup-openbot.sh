@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
-# On-host + off-host backup of OpenBot app data. Runs as user openbot (no root).
+# On-host + off-host backup of OpenBot app data. Runs as root, from
+# openbot-backup.timer (User=root), never from a crontab of user openbot.
+#
+# Why root: every OpenBot agent runs as uid openbot (docs/docker.md, "All agents
+# run as UID 1000, so an agent can read the files ... of the other agents"), so a
+# 0600 file in openbot's home is not a boundary. Root reads the DB and Agents
+# directly, and the R2 credentials live only in /root/.config/rclone/rclone.conf
+# (0600 root:root), out of reach of every agent.
+#
 # Snapshot DB consistently via sqlite3 backup API (WAL-safe, never a raw `cp`),
 # tar `.cloudflare/state` (validated: must contain D1 metadata, same check as
 # backup-state.sh), then pack the DB snapshot + vault + Agents + Shared into
 # /srv/dev/backups/<UTC stamp>/ with SHA256SUMS. Stamp dirs/files are
-# owner-only (700/600) because the vault secret is inside.
+# owner-only (700/600 root:root) because the vault secret is inside.
 # Off-host: `rclone copy` + `rclone check` to r2:baobivanphat-backups/openbot
-# using the stable rclone at ~/.local/bin (1.76.0); the distro 1.60.1-DEV
+# using the root-owned /usr/local/bin/rclone (1.76.0); the distro 1.60.1-DEV
 # build gets R2 `501 NotImplemented` on the S3 upload path (see artifacts
 # backup-restore-drill/rclone-501-probe.txt). Override with BACKUP_R2_TARGET
-# or RCLONE_BIN. Retention: 7 days, on-host and on R2.
+# or RCLONE_BIN. Retention: 7 days, on-host and on R2, own stamps only.
 set -euo pipefail
 umask 077
 
@@ -21,10 +29,12 @@ DEST=/srv/dev/backups
 KEEP_DAYS=7
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 OUT=$DEST/$STAMP
-LOG=$OUT/backup-openbot.log
+
+[ "$DEST" = /srv/dev/backups ] || { echo "refusing: DEST is not /srv/dev/backups" >&2; exit 1; }
 
 mkdir -p "$OUT"
 chmod 700 "$OUT"
+LOG=$OUT/backup-openbot.log
 : > "$LOG"
 chmod 600 "$LOG"
 
@@ -36,9 +46,9 @@ for f in "$SRC_DB" "$SRC_VAULT" "$SRC_DATA_DIR/Agents" "$SRC_DATA_DIR/Shared"; d
   [ -e "$f" ] || { echo "missing source: $f" >&2; exit 1; }
 done
 
-RCLONE_BIN="${RCLONE_BIN:-$HOME/.local/bin/rclone}"
+RCLONE_BIN="${RCLONE_BIN:-/usr/local/bin/rclone}"
 [ -x "$RCLONE_BIN" ] || RCLONE_BIN="$(command -v rclone || true)"
-echo "rclone: ${RCLONE_BIN:-none} ($("$RCLONE_BIN" --version 2>/dev/null | head -1 || echo 'not runnable'))"
+echo "rclone: ${RCLONE_BIN:-none} $("$RCLONE_BIN" --version 2>/dev/null | head -1 || echo 'not runnable')"
 
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
@@ -84,11 +94,12 @@ chmod 600 "$OUT/SHA256SUMS"
 echo "wrote $OUT ($(du -sh "$OUT" | cut -f1))"
 sha256sum "$OUT"/openbot-data.tgz "$OUT"/cloudflare-state.tgz
 
-# Retention: keep last KEEP_DAYS of timestamp dirs (shared DEST with backup-state.sh).
-find "$DEST" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+# Retention: this script's own stamps only (-user 0), so it never removes the
+# ubuntu-owned stamps of backup-state.sh. backup-state.sh prunes its own too.
+find "$DEST" -mindepth 1 -maxdepth 1 -type d -name '20*' -user 0 -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
 # Off-host copy to Cloudflare R2. The bucket is private and R2 encrypts at
-# rest; the vault secret inside means the remote stays owner-only.
+# rest; the vault secret inside means the remote stays root-only.
 R2_TARGET=${BACKUP_R2_TARGET:-r2:baobivanphat-backups/openbot}
 if [ -n "${RCLONE_BIN:-}" ] && "$RCLONE_BIN" listremotes 2>/dev/null | grep -qx 'r2:'; then
   # The log is still open under tee here, so leave it off the remote.
